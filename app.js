@@ -21,6 +21,10 @@ const state = {
   orderMode: false,
   grabbedPublicId: null,
   dragCtx: null,
+  justDragged: false,
+  screen: null,          // pantalla visible: gate | categories | grid | player
+  connecting: false,     // true mientras se muestra la pantalla de espera
+  lastPlayedId: null,    // para devolver el foco al canal que se estaba viendo
 };
 
 const els = {};
@@ -153,6 +157,7 @@ function showRenewBanner(detail) {
       ' No pudimos renovarla en segundo plano — tocá el botón para continuar viendo sin cortes. [detalle: ' + detail + ']';
   }
   setStatus('Sesión vencida', 'error');
+  els.renewBtn.focus();
 }
 function hideRenewBanner() {
   els.renewBanner.hidden = true;
@@ -234,9 +239,11 @@ async function loadGrid(category) {
   state.channels = applySavedOrder(fetched, category);
   renderGrid();
   if (els.gridTitle) els.gridTitle.textContent = CONFIG.CATEGORY_LABELS[category] || '';
-
-  const firstCard = els.channelGrid.querySelector('.channel-card');
-  if (firstCard) firstCard.focus();
+  // Con el control remoto: dejar el foco en la primera tarjeta apenas carga
+  const active = document.activeElement;
+  if (state.screen === 'grid' && (!active || active === document.body || active === els.backToCategoriesBtn)) {
+    focusScreen('grid');
+  }
 }
 
 function applySavedOrder(channels, category) {
@@ -276,6 +283,7 @@ function renderGrid() {
 
     card.addEventListener('click', () => {
       if (state.orderMode) {
+        if (state.justDragged) { state.justDragged = false; return; }
         toggleGrab(card, ch);
         return;
       }
@@ -345,23 +353,6 @@ function moveGrabbedChannel(key) {
 
 /* ================== ARRASTRE CORREGIDO ================== */
 
-// Al soltar el mouse después de arrastrar, el navegador siempre dispara un
-// click "fantasma" — pero ese click puede caer sobre la tarjeta destino en
-// vez de la que arrastraste (la tarjeta original nunca se mueve de verdad,
-// solo su copia visual). Por eso no alcanza con filtrar el click en la
-// tarjeta puntual: anulamos el próximo click venga de donde venga, apenas
-// termina un arrastre real.
-function suppressNextClick() {
-  const handler = (e) => {
-    e.stopImmediatePropagation();
-    e.preventDefault();
-  };
-  document.addEventListener('click', handler, { capture: true, once: true });
-  // Por si ese click nunca llega a dispararse (pasa en algunos navegadores),
-  // no dejamos el listener colgado para siempre.
-  setTimeout(() => document.removeEventListener('click', handler, true), 400);
-}
-
 function enableCardDrag(card) {
   card.addEventListener('dragstart', (e) => e.preventDefault());
 
@@ -426,8 +417,6 @@ function enableCardDrag(card) {
     const ctx = state.dragCtx;
     if (!ctx || ctx.pointerId !== e.pointerId || ctx.el !== card) return;
 
-    try { card.releasePointerCapture(e.pointerId); } catch (err) {}
-
     if (ctx.clone) {
       ctx.clone.remove();
       ctx.clone = null;
@@ -437,10 +426,6 @@ function enableCardDrag(card) {
     els.channelGrid.querySelectorAll('.channel-card').forEach(c => c.classList.remove('drag-over'));
 
     if (ctx.moved) {
-      // Hubo un arrastre real: el click fantasma que el navegador va a
-      // disparar ahora (venga de donde venga) no debe hacer nada.
-      suppressNextClick();
-
       card.style.pointerEvents = 'none';
       const under = document.elementFromPoint(e.clientX, e.clientY);
       card.style.pointerEvents = '';
@@ -460,6 +445,7 @@ function enableCardDrag(card) {
           } else {
             els.channelGrid.insertBefore(card, targetCard);
           }
+          state.justDragged = true;
         }
       }
     }
@@ -471,45 +457,212 @@ function enableCardDrag(card) {
   card.addEventListener('pointercancel', endDrag);
 }
 
-/* ================== NAVEGACIÓN TECLADO ================== */
+/* ================== NAVEGACIÓN CON CONTROL REMOTO ================== */
+/*
+ * Flechas  → mueven el foco entre botones/tarjetas (navegación espacial)
+ * OK/Enter → abre la tarjeta o botón enfocado (en el video: pausa/reproduce)
+ * Atrás    → sale de la pantalla actual (Escape, Backspace, Back de Android TV,
+ *            Tizen y webOS). En el menú principal no hace nada y deja que el
+ *            sistema cierre la app.
+ */
 
-function setupGridKeyboardNav() {
-  els.orderModeBtn.addEventListener('click', toggleOrderMode);
+const NAV_SELECTOR = 'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
-  els.channelGrid.addEventListener('keydown', (e) => {
-    const arrowKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
-    if (arrowKeys.indexOf(e.key) === -1) return;
+function keyName(e) {
+  const k = e.key, c = e.keyCode;
+  if (k === 'ArrowUp' || k === 'Up' || c === 38) return 'Up';
+  if (k === 'ArrowDown' || k === 'Down' || c === 40) return 'Down';
+  if (k === 'ArrowLeft' || k === 'Left' || c === 37) return 'Left';
+  if (k === 'ArrowRight' || k === 'Right' || c === 39) return 'Right';
+  if (k === 'Enter' || c === 13 || c === 23) return 'Enter';   // 23 = DPAD_CENTER (Android TV)
+  if (['Escape', 'Backspace', 'BrowserBack', 'GoBack', 'XF86Back'].indexOf(k) !== -1 ||
+      [4, 8, 27, 166, 461, 10009].indexOf(c) !== -1) return 'Back'; // 461 webOS, 10009 Tizen
+  if (['MediaPlayPause', 'MediaPlay', 'MediaPause'].indexOf(k) !== -1 ||
+      [179, 415, 19, 10252].indexOf(c) !== -1) return 'PlayPause';
+  return null;
+}
 
+function isShown(el) {
+  return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+}
+
+function activeScreenEl() {
+  return { gate: els.gateScreen, categories: els.categoryScreen, grid: els.gridScreen, player: els.playerScreen }[state.screen] || null;
+}
+
+function getNavCandidates() {
+  const scopes = [document.querySelector('.app-header'), els.renewBanner, activeScreenEl()].filter(Boolean);
+  const list = [];
+  scopes.forEach(scope => {
+    scope.querySelectorAll(NAV_SELECTOR).forEach(el => {
+      if (el.disabled || list.indexOf(el) !== -1) return;
+      if (el.type === 'hidden' || !isShown(el)) return;
+      list.push(el);
+    });
+  });
+  return list;
+}
+
+function moveFocus(dir) {
+  const cands = getNavCandidates();
+  const cur = document.activeElement;
+  if (cands.indexOf(cur) === -1) { focusScreen(state.screen); return; }
+
+  const cr = cur.getBoundingClientRect();
+  const cx = cr.left + cr.width / 2, cy = cr.top + cr.height / 2;
+  let best = null, bestScore = Infinity;
+
+  cands.forEach(el => {
+    if (el === cur) return;
+    const r = el.getBoundingClientRect();
+    const dx = (r.left + r.width / 2) - cx;
+    const dy = (r.top + r.height / 2) - cy;
+    let primary, secondary;
+    if (dir === 'Right')      { if (dx <= 4)  return; primary = dx;  secondary = Math.abs(dy); }
+    else if (dir === 'Left')  { if (dx >= -4) return; primary = -dx; secondary = Math.abs(dy); }
+    else if (dir === 'Down')  { if (dy <= 4)  return; primary = dy;  secondary = Math.abs(dx); }
+    else                      { if (dy >= -4) return; primary = -dy; secondary = Math.abs(dx); }
+    const score = primary + secondary * 2.5;
+    if (score < bestScore) { bestScore = score; best = el; }
+  });
+
+  if (best) best.focus();
+}
+
+// Deja el foco en el elemento "natural" de cada pantalla.
+function focusScreen(name) {
+  let el = null;
+  if (name === 'gate') {
+    const connectBtn = $('gateConnectBtn');
+    el = (connectBtn && isShown(connectBtn)) ? connectBtn : els.gateUser;
+  } else if (name === 'categories') {
+    el = els.categoryScreen.querySelector('[data-category="' + state.currentCategory + '"]') ||
+         els.categoryScreen.querySelector('.category-card');
+  } else if (name === 'grid') {
+    if (!els.gridEmpty.hidden) {
+      el = els.retryGridBtn;
+    } else {
+      if (state.lastPlayedId) {
+        el = els.channelGrid.querySelector('[data-public-id="' + cssEscape(state.lastPlayedId) + '"]');
+      }
+      el = el || els.channelGrid.querySelector('.channel-card') || els.backToCategoriesBtn;
+    }
+  } else if (name === 'player') {
+    el = !els.playerErrorOverlay.hidden ? els.playerRetryBtn : els.videoPlayer;
+  }
+  if (el) el.focus();
+}
+
+// Atrás: devuelve true si la tecla fue "consumida" por la app.
+function handleBack() {
+  if (state.screen === 'player') { goBackOne(); return true; }
+  if (state.screen === 'grid') {
+    if (state.orderMode && state.grabbedPublicId) { // soltar la tarjeta tomada
+      state.grabbedPublicId = null;
+      saveChannelOrder();
+      renderGrid();
+      focusScreen('grid');
+      return true;
+    }
+    if (state.orderMode) { toggleOrderMode(); return true; } // salir de "Organizar orden"
+    goBackOne();
+    return true;
+  }
+  return false; // categorías / acceso: que el sistema decida (salir de la app)
+}
+
+// Vuelve un nivel (player → grilla → categorías) usando el historial del
+// navegador, así también funciona el botón "atrás" propio del navegador/TV.
+function goBackOne() {
+  const hs = history.state && history.state.screen;
+  if (hs === state.screen && (hs === 'player' || hs === 'grid')) {
+    history.back();
+  } else {
+    showTarget(state.screen === 'player' ? 'grid' : 'categories');
+  }
+}
+
+function showTarget(name) {
+  if (state.screen === 'player' && name !== 'player') stopPlayback();
+  if (name !== 'grid' && name !== 'player' && state.orderMode) toggleOrderMode();
+  if (name === 'player' && !state.currentChannel) name = 'grid';
+  showScreen(name);
+  focusScreen(name);
+}
+
+// Avanza a una pantalla guardando el paso en el historial (para poder volver).
+function navigate(name) {
+  if (state.screen !== name && (name === 'grid' || name === 'player')) {
+    history.pushState({ screen: name }, '');
+  }
+  showScreen(name);
+}
+
+function togglePlay() {
+  const v = els.videoPlayer;
+  if (v.paused) v.play().catch(() => {}); else v.pause();
+}
+
+function onKeyDown(e) {
+  const key = keyName(e);
+  if (!key) return;
+  if (e.altKey || e.ctrlKey || e.metaKey) return;
+
+  document.body.classList.remove('pointer-mode');
+
+  // Mientras se muestra la pantalla de espera no se navega
+  if (state.connecting) { if (key !== 'Back') e.preventDefault(); return; }
+
+  const t = e.target;
+  const inTextField = !!(t && t.matches && t.matches('input, textarea'));
+
+  if (key === 'Back') {
+    if (e.key === 'Backspace' && inTextField) return; // borrar texto
+    if (e.repeat) { e.preventDefault(); return; }
+    if (handleBack()) e.preventDefault();
+    return;
+  }
+
+  if (key === 'Up' || key === 'Down' || key === 'Left' || key === 'Right') {
+    if (inTextField && (key === 'Left' || key === 'Right')) return; // mover el cursor
     if (state.orderMode && state.grabbedPublicId) {
       e.preventDefault();
-      moveGrabbedChannel(e.key);
+      moveGrabbedChannel('Arrow' + key);
       return;
     }
-
-    const cards = Array.from(els.channelGrid.querySelectorAll('.channel-card'));
-    const current = document.activeElement;
-    const idx = cards.indexOf(current);
-    if (idx === -1) return;
     e.preventDefault();
+    moveFocus(key);
+    return;
+  }
 
-    const currentRect = cards[idx].getBoundingClientRect();
-    let best = null, bestDist = Infinity;
+  if (key === 'Enter') {
+    if (t === els.videoPlayer) { e.preventDefault(); togglePlay(); return; }
+    // Algunos controles (DPAD_CENTER) no disparan "click" solos en botones
+    if (e.keyCode === 23 && t && (t.tagName === 'BUTTON' || t.tagName === 'A')) {
+      e.preventDefault();
+      t.click();
+    }
+    return;
+  }
 
-    cards.forEach((card, i) => {
-      if (i === idx) return;
-      const r = card.getBoundingClientRect();
-      const dx = (r.left + r.width / 2) - (currentRect.left + currentRect.width / 2);
-      const dy = (r.top + r.height / 2) - (currentRect.top + currentRect.height / 2);
-      let valid = false;
-      if (e.key === 'ArrowRight' && dx > 4) valid = true;
-      if (e.key === 'ArrowLeft' && dx < -4) valid = true;
-      if (e.key === 'ArrowDown' && dy > 4) valid = true;
-      if (e.key === 'ArrowUp' && dy < -4) valid = true;
-      if (!valid) return;
-      const dist = Math.abs(dx) + Math.abs(dy) * 1.4;
-      if (dist < bestDist) { bestDist = dist; best = card; }
-    });
-    if (best) best.focus();
+  if (key === 'PlayPause' && state.screen === 'player') {
+    e.preventDefault();
+    togglePlay();
+  }
+}
+
+function setupRemoteNav() {
+  els.orderModeBtn.addEventListener('click', toggleOrderMode);
+
+  document.addEventListener('keydown', onKeyDown, true);
+  // Con mouse/touch no se dibuja el aro de foco; con teclas/control sí.
+  document.addEventListener('pointerdown', () => document.body.classList.add('pointer-mode'), true);
+
+  // Botón "atrás" del navegador o del TV (historial)
+  window.addEventListener('popstate', (e) => {
+    if (!state.sessionToken || state.connecting) return;
+    const saved = e.state && e.state.screen;
+    showTarget(saved === 'grid' || saved === 'player' ? saved : 'categories');
   });
 }
 
@@ -518,10 +671,11 @@ function setupGridKeyboardNav() {
 async function playChannel(ch) {
   state.currentChannel = ch;
   state.streamRetryCount = 0;
-  showScreen('player');
+  navigate('player');
   els.playerChannelName.textContent = ch.nombre;
   showPlayerLoading('Sintonizando…');
   hidePlayerError();
+  els.videoPlayer.focus();
 
   try {
     await refreshStreamUrl();
@@ -597,6 +751,7 @@ function scheduleStreamRenewal(streamUrl) {
 }
 
 function stopPlayback() {
+  if (state.currentChannel) state.lastPlayedId = state.currentChannel.publicId;
   if (state.hls) { state.hls.destroy(); state.hls = null; }
   if (state.streamRenewTimer) { clearTimeout(state.streamRenewTimer); state.streamRenewTimer = null; }
   els.videoPlayer.pause();
@@ -614,33 +769,60 @@ function showPlayerError(text) {
   hidePlayerLoading();
   els.playerErrorText.textContent = text;
   els.playerErrorOverlay.hidden = false;
+  if (state.screen === 'player') els.playerRetryBtn.focus();
 }
 function hidePlayerError() { els.playerErrorOverlay.hidden = true; }
 
 /* ================== NAVEGACIÓN PANTALLAS ================== */
 
 function showScreen(name) {
+  state.screen = name;
   els.gateScreen.hidden = name !== 'gate';
   els.categoryScreen.hidden = name !== 'categories';
   els.gridScreen.hidden = name !== 'grid';
   els.playerScreen.hidden = name !== 'player';
-  window.scrollTo(0, 0);
 }
 
 /* ================== ARRANQUE ================== */
 
+let splashTimer = null;
+
+function showSplash() {
+  state.connecting = true;
+  if (!els.splash) return;
+  clearTimeout(splashTimer);
+  els.splash.hidden = false;
+  els.splash.classList.remove('is-hiding');
+  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+}
+
+function hideSplash() {
+  state.connecting = false;
+  const sp = els.splash;
+  if (!sp || sp.hidden) return;
+  sp.classList.add('is-hiding');
+  clearTimeout(splashTimer);
+  splashTimer = setTimeout(() => { sp.hidden = true; sp.classList.remove('is-hiding'); }, 380);
+}
+
 async function bootstrapSession() {
+  showSplash();
   setStatus('Conectando…', 'warn');
   try {
     await loginAndCreateSession();
     setStatus('En vivo', 'live');
     showScreen('categories');
     els.resetBtn.hidden = false;
+    history.replaceState({ screen: 'root' }, '');
+    focusScreen('categories');
   } catch (err) {
     console.error('Error al conectar:', err);
     showGateMessage('No se pudo conectar. Revisá tu usuario/contraseña e intentá de nuevo. [detalle: ' + err.message + ']');
     showScreen('gate');
     renderGateForCreds();
+    focusScreen('gate');
+  } finally {
+    hideSplash();
   }
 }
 
@@ -667,7 +849,7 @@ function renderGateForCreds() {
 
 function bootstrap() {
   [
-    'clock', 'statusPill', 'resetBtn', 'renewBanner', 'renewBtn',
+    'splash', 'clock', 'statusPill', 'resetBtn', 'renewBanner', 'renewBtn',
     'gateScreen', 'gateForm', 'gateUser', 'gatePass', 'gateError',
     'categoryScreen',
     'gridScreen', 'gridTitle', 'backToCategoriesBtn', 'channelGrid', 'gridEmpty', 'retryGridBtn', 'orderModeBtn', 'orderModeHint',
@@ -692,49 +874,46 @@ function bootstrap() {
     clearCreds();
     location.reload();
   });
-  els.backBtn.addEventListener('click', () => {
-    stopPlayback();
-    showScreen('grid');
-    const currentId = state.currentChannel ? state.currentChannel.publicId : null;
-    const cardToFocus = (currentId && els.channelGrid.querySelector(`[data-public-id="${cssEscape(currentId)}"]`))
-      || els.channelGrid.querySelector('.channel-card');
-    if (cardToFocus) cardToFocus.focus();
-  });
+  els.backBtn.addEventListener('click', goBackOne);
   els.playerRetryBtn.addEventListener('click', () => {
     hidePlayerError();
     if (state.currentChannel) playChannel(state.currentChannel);
+    else goBackOne();
   });
   els.retryGridBtn.addEventListener('click', () => {
     els.gridEmpty.hidden = true;
-    loadGrid(state.currentCategory).catch(() => { els.gridEmpty.hidden = false; });
+    loadGrid(state.currentCategory).catch(() => { els.gridEmpty.hidden = false; els.retryGridBtn.focus(); });
   });
 
   els.categoryScreen.querySelectorAll('[data-category]').forEach(btn => {
     btn.addEventListener('click', () => {
       const category = btn.dataset.category;
       if (state.orderMode) toggleOrderMode();
-      showScreen('grid');
+      state.lastPlayedId = null;
+      navigate('grid');
       els.gridEmpty.hidden = true;
       els.channelGrid.innerHTML = '';
+      els.backToCategoriesBtn.focus();
       loadGrid(category).catch(err => {
         console.error('Error al cargar ' + category + ':', err);
         els.gridEmpty.hidden = false;
+        if (state.screen === 'grid') els.retryGridBtn.focus();
       });
     });
   });
 
-  els.backToCategoriesBtn.addEventListener('click', () => {
-    if (state.orderMode) toggleOrderMode();
-    showScreen('categories');
-  });
+  els.backToCategoriesBtn.addEventListener('click', goBackOne);
 
-  setupGridKeyboardNav();
+  setupRemoteNav();
 
   const creds = getStoredCreds();
+  history.replaceState({ screen: 'root' }, '');
   if (creds) {
     bootstrapSession();
   } else {
     showScreen('gate');
+    hideSplash();
+    focusScreen('gate');
   }
 }
 
