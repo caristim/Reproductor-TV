@@ -53,10 +53,15 @@ button {
 
 /* Foco visible SIEMPRE (clave para control remoto de TV) */
 :focus { outline: none; }
-:focus-visible {
+:focus-visible,
+body:not(.pointer-mode) :focus {
   outline: none;
   box-shadow: var(--focus-ring);
 }
+/* Inputs y video traen su propio estilo de foco */
+body:not(.pointer-mode) input:focus { box-shadow: var(--focus-ring); }
+#videoPlayer:focus,
+#videoPlayer:focus-visible { box-shadow: none; outline: 4px solid var(--accent); outline-offset: -4px; }
 
 /* ==========================================================================
    HEADER
@@ -262,12 +267,15 @@ main { padding: clamp(16px, 4vw, 40px); }
   transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
 }
 .category-card:hover,
-.category-card:focus-visible {
+.category-card:focus-visible,
+body:not(.pointer-mode) .category-card:focus {
   background: var(--surface-hover);
   border-color: var(--accent);
   transform: translateY(-3px);
 }
-.category-card:focus-visible { box-shadow: var(--focus-ring); }
+.category-card:focus-visible,
+body:not(.pointer-mode) .category-card:focus { box-shadow: var(--focus-ring); }
+.category-card, .channel-card { scroll-margin: 96px 0; }
 .category-icon { font-size: 2.6rem; line-height: 1; }
 .category-name {
   font-family: var(--font-display);
@@ -363,14 +371,17 @@ main { padding: clamp(16px, 4vw, 40px); }
   transition: transform 0.2s ease;
 }
 .channel-card:hover,
-.channel-card:focus-visible {
+.channel-card:focus-visible,
+body:not(.pointer-mode) .channel-card:focus {
   background: var(--surface-hover);
   border-color: var(--text-faint);
   transform: translateY(-3px);
 }
 .channel-card:hover::before,
-.channel-card:focus-visible::before { transform: scaleX(1); }
-.channel-card:focus-visible { box-shadow: var(--focus-ring); }
+.channel-card:focus-visible::before,
+body:not(.pointer-mode) .channel-card:focus::before { transform: scaleX(1); }
+.channel-card:focus-visible,
+body:not(.pointer-mode) .channel-card:focus { box-shadow: var(--focus-ring); }
 
 .channel-card-logo {
   width: 100%;
@@ -486,4 +497,52 @@ main { padding: clamp(16px, 4vw, 40px); }
   .channel-card { padding: 24px 16px; }
   .channel-card-logo { height: 78px; }
   .channel-card-name { font-size: 1.05rem; }
+}
+
+
+/* ==========================================================================
+   PANTALLA DE ESPERA (logo + mensaje mientras la app se conecta)
+   ========================================================================== */
+.splash {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  padding: 24px;
+  background: #FFFFFF;
+  text-align: center;
+  transition: opacity 0.35s ease;
+}
+.splash[hidden] { display: none; }
+.splash.is-hiding { opacity: 0; pointer-events: none; }
+.splash-logo {
+  width: min(560px, 70vw);
+  height: auto;
+  display: block;
+}
+.splash-spinner {
+  width: 46px;
+  height: 46px;
+  border: 5px solid #DCE4F0;
+  border-top-color: #2B6EDD;
+  border-right-color: #00B5A0;
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+.splash-text {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 500;
+  font-size: clamp(1.05rem, 2.2vw, 1.6rem);
+  color: #0F2747;
+  letter-spacing: 0.01em;
+}
+@media (min-width: 1600px) {
+  .splash-logo { width: 760px; }
+  .splash-spinner { width: 64px; height: 64px; border-width: 7px; }
+  .splash-text { font-size: 2rem; }
 }
