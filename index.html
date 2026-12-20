@@ -6,17 +6,20 @@
 <title>Reproductor TV</title>
 <meta name="description" content="Grilla de canales de TV con reproducción y renovación automática de sesión.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📡</text></svg>">
-<link rel="manifest" href="manifest.json">
-<meta name="theme-color" content="#12141C">
-<link rel="apple-touch-icon" href="icon-192.png">
-<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
-<link rel="icon" type="image/png" sizes="512x512" href="icon-512.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="preload" as="image" href="logo-aristo-apps.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+
+<!-- ============ PANTALLA DE ESPERA (visible desde el primer instante, mientras la app se conecta) ============ -->
+<div id="splash" class="splash" role="status" aria-live="polite">
+  <img class="splash-logo" src="logo-aristo-apps.png" alt="Aristo Apps">
+  <div class="splash-spinner" aria-hidden="true"></div>
+  <p class="splash-text">Espere un momento mientras la app se conecta</p>
+</div>
 
 <div id="app">
 
@@ -87,7 +90,7 @@
         <button id="backToCategoriesBtn" class="btn-ghost" type="button">← Categorías</button>
         <h2 id="gridTitle" class="grid-title"></h2>
         <button id="orderModeBtn" class="btn-ghost" type="button">Organizar orden</button>
-        <p id="orderModeHint" class="order-hint" hidden>Arrastrá una tarjeta para moverla. Con el control: Enter/OK para tomarla, flechas para moverla, Enter/OK de nuevo para soltarla.</p>
+        <p id="orderModeHint" class="order-hint" hidden>Arrastrá una tarjeta para moverla. Con el control: OK para tomarla, flechas para moverla, OK de nuevo para soltarla. Atrás para salir.</p>
       </div>
       <div id="channelGrid" class="channel-grid" role="list"></div>
       <p id="gridEmpty" class="grid-empty" hidden>No se pudo cargar el contenido. <button id="retryGridBtn" class="btn-link">Reintentar</button></p>
@@ -101,7 +104,7 @@
         <span class="player-live"><i class="dot" aria-hidden="true"></i>EN VIVO</span>
       </div>
       <div class="video-wrapper">
-        <video id="videoPlayer" controls autoplay playsinline></video>
+        <video id="videoPlayer" controls autoplay playsinline tabindex="0"></video>
         <div id="loadingOverlay" class="loading-overlay">
           <div class="spinner" aria-hidden="true"></div>
           <p id="loadingText">Sintonizando…</p>
